@@ -106,7 +106,7 @@ export function Account() {
           <section className="ub-panel-s">
             <div className="ub-eyebrow" style={{ marginBottom: 10 }}>{t('account.tools')}</div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)', alignItems: 'flex-start' }}>
-              {(me.role === 'canteen_staff' || me.role === 'tech_admin') && <Button variant="secondary" size="sm" iconLeft="utensils" onClick={() => navigate('/staff')}>{t('account.tools.staff')}</Button>}
+              {(me.role === 'canteen_staff' || me.role === 'dccas_admin' || me.role === 'tech_admin') && <Button variant="secondary" size="sm" iconLeft="utensils" onClick={() => navigate('/staff')}>{t('account.tools.staff')}</Button>}
               {(me.role === 'dccas_admin' || me.role === 'tech_admin') && <Button variant="secondary" size="sm" iconLeft="chart-column" onClick={() => navigate('/dashboard')}>{t('account.tools.dashboard')}</Button>}
               {me.role === 'tech_admin' && <Button variant="secondary" size="sm" iconLeft="sliders-horizontal" onClick={() => navigate('/admin')}>{t('account.tools.admin')}</Button>}
             </div>

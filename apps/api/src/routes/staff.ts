@@ -1,5 +1,6 @@
 /* The canteen's shared account (docs/10): publish the menu, keep the catalogue, post
-   announcements, redeem reward codes. Every workflow here fits inside two minutes. */
+   announcements, redeem reward codes. Every workflow here fits inside two minutes. DCCAS may do
+   the same, so the menu goes out when the canteen cannot publish it (D-31). */
 import { Router } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
@@ -36,7 +37,7 @@ const dishSchema = z.object({
 
 export function staffRoutes(ctx: Ctx) {
   const r = Router();
-  r.use('/staff', requireRole('canteen_staff'));
+  r.use('/staff', requireRole('canteen_staff', 'dccas_admin'));
 
   r.get('/staff/menu', async (req, res) => {
     const date = req.query.date ? parse(isoDate, req.query.date) : localDate(ctx.now());

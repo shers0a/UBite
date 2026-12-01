@@ -147,6 +147,16 @@ describe('menu (docs/03 F1)', () => {
     expect(r.body.menu.items[1].priceBani).toBe(1500);
   });
 
+  it('DCCAS can publish the menu as well (D-31)', async () => {
+    await ctx.db.query("INSERT INTO users (email, role) VALUES ('dccas@unibuc.ro', 'dccas_admin')");
+    const { agent } = await signIn('dccas@unibuc.ro');
+    const soup = await dish('Supă cremă de legume', 'soup', 800);
+    await agent.get('/api/staff/menu').expect(200);
+    await agent.post('/api/staff/menu').set(H).send({ items: [{ dishId: soup, priceBani: 800 }] }).expect(200);
+    const r = await request(app).get('/api/menu/today').expect(200);
+    expect(r.body.menu.items.map((i: any) => i.dish.nameRo)).toEqual(['Supă cremă de legume']);
+  });
+
   it('students cannot publish', async () => {
     const { agent } = await signIn('ana.pop@s.unibuc.ro');
     const r = await agent.post('/api/staff/menu').set(H).send({ items: [] });
