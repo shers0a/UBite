@@ -149,9 +149,11 @@ swap() { # <app image> <vision image or "">
   # db is already running: podman-compose reports its name as taken, which is harmless. The counter
   # sits in the "camera" profile, and podman-compose 1.5 (Ubuntu 26.04, on the VM since 27 Nov 2026)
   # leaves out a service whose profile is off even when it is named: the profile is always on here,
-  # and the services named decide what starts.
+  # and the services named decide what starts. The containers start without fd 9: podman 5 passes it
+  # on to conmon, which would hold this script's lock for as long as they run, and every later run
+  # would stop at "another run is in progress" (1 Dec 2026).
   UBITE_IMAGE="$1" UBITE_VISION_IMAGE="${vision:-localhost/ubite_vision:latest}" \
-    compose --profile camera up -d --no-build "${services[@]}" > "$STATE_DIR/compose.log" 2>&1 || true
+    compose --profile camera up -d --no-build "${services[@]}" > "$STATE_DIR/compose.log" 2>&1 9>&- || true
 }
 
 healthy() { # <expected version, or "" for any> <with vision: 1 or "">
