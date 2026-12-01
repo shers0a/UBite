@@ -54,7 +54,7 @@ Design the session layer with this in mind; do not couple session handling to th
 | *(anonymous)* | Anyone | Menu, dish details, crowding, hours, announcements, submit a wait report, submit feedback |
 | `student` | Verified UB address (`…unibuc.ro`) | All of the above plus favourites, ratings, loyalty, personal history, notification preferences |
 | `canteen_staff` | **One shared account** | Publish menus, manage the catalogue, post announcements, redeem reward codes |
-| `dccas_admin` | DCCAS | Read-only dashboard and exports |
+| `dccas_admin` | DCCAS, and the project lead | Dashboard and exports; everything `canteen_staff` can do, so the menu goes out when the canteen cannot publish it (D-31) |
 | `tech_admin` | The three developers | Everything, plus configuration: crowding thresholds, camera zones, schedule |
 
 ### Why canteen staff share one account

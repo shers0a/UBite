@@ -2,6 +2,7 @@
    directorate from gatekeeper into ally. It opens with a sentence, not a grid of widgets — as the
    kit ui_kits/dccas-dashboard — and every number says plainly where it comes from. */
 import React from 'react';
+import { useLocation } from 'wouter';
 import { Wallpaper } from '../../components/Chrome';
 import type { DashboardSummary } from '@ubite/shared';
 import { addDays, formatLei, localDate, weekdayOf } from '@ubite/shared';
@@ -46,8 +47,10 @@ function Bars({ data, unit = '', label }: { data: Array<[string, number]>; unit?
 
 function DashboardView() {
   // The free meal is off while FEATURE_LOYALTY is: no cost to report.
-  const loyalty = !!useApp().status.data?.features.loyalty;
+  const app = useApp();
+  const loyalty = !!app.status.data?.features.loyalty;
   const L = useL();
+  const [, navigate] = useLocation();
   const { lang } = useI18n();
   const today = localDate();
   const ranges: Array<[string, string, string]> = [
@@ -86,6 +89,8 @@ function DashboardView() {
           {ranges.map(([key, label]) => <Chip key={key} size="sm" selected={range === key} onClick={() => setRange(key)}>{label}</Chip>)}
           <ThemeChip /><LangChip />
           <Button size="sm" variant="secondary" iconLeft="download" onClick={() => document.getElementById('exports')?.scrollIntoView({ behavior: 'smooth' })}>{L('Exportă tabel', 'Export table')}</Button>
+          {/* DCCAS publishes the menu too (D-31). */}
+          <Button size="sm" variant="secondary" iconLeft="utensils" onClick={() => navigate('/staff')}>{L('Meniul de azi', "Today's menu")}</Button>
           <SignOutButton />
         </span>
       </header>

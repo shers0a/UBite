@@ -120,6 +120,13 @@ new version does not come up. *Consequence:* this supersedes "manual promotion t
 (docs/12). The hold, the backup before each migration and the rollback do the job manual promotion
 did. `/api/health` names the commit and the digest, so anyone can verify them (docs/24).
 
+**D-31 · DCCAS can publish the menu (1 Dec 2026).**
+The canteen does not enter the menu itself yet, and Andra Duțu, who publishes it from the canteen's
+Excel, holds a DCCAS account, which could only read the dashboard. An account has one role, so
+`dccas_admin` now also gets the canteen tools: menu, Excel import, catalogue, announcements and
+reward codes. *Consequence:* the DCCAS dashboard is no longer read-only for the account, though
+the report itself still is. The camera's live view stays with `tech_admin`.
+
 **D-17 · Polling every 30 seconds, not persistent connections.**
 Three levels do not change second to second, and polling survives weak Wi-Fi.
 

@@ -19,7 +19,7 @@ import { Gate, LangChip, SignOutButton, ThemeChip, useL } from './common';
 
 export function Staff() {
   return (
-    <Gate roles={['canteen_staff']}>
+    <Gate roles={['canteen_staff', 'dccas_admin']}>
       <StaffTools />
     </Gate>
   );
@@ -29,8 +29,10 @@ function StaffTools() {
   const L = useL();
   const { lang } = useI18n();
   const [location, navigate] = useLocation();
-  const { status } = useApp();
+  const { status, me } = useApp();
   const today = localDate();
+  // DCCAS publishes the menu too (D-31) and moves between this screen and its report.
+  const reports = me?.role === 'dccas_admin' || me?.role === 'tech_admin';
   // The free meal is off while FEATURE_LOYALTY is (the API answers 404): no code to redeem.
   const loyalty = !!status.data?.features.loyalty;
   const tabs: Array<[string, string]> = [
@@ -44,10 +46,11 @@ function StaffTools() {
       <Wallpaper opacity={0.045} />
       <header className="ub-staff-head">
         <Wordmark size={26} />
-        <span className="ub-eyebrow" style={{ marginLeft: 4 }}>{L('Editor meniu · cont cantină', 'Menu editor · canteen account')}</span>
+        <span className="ub-eyebrow" style={{ marginLeft: 4 }}>{me?.role === 'canteen_staff' ? L('Editor meniu · cont cantină', 'Menu editor · canteen account') : L('Editor meniu', 'Menu editor')}</span>
         <span style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <ThemeChip /><LangChip />
           <span className="ub-numeric" style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)' }}>{formatDayLong(today, lang)}</span>
+          {reports && <Button size="sm" variant="secondary" iconLeft="chart-column" onClick={() => navigate('/dashboard')}>{L('Raport DCCAS', 'DCCAS report')}</Button>}
           <SignOutButton />
         </span>
       </header>
