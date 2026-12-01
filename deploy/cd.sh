@@ -146,9 +146,12 @@ swap() { # <app image> <vision image or "">
   podman rm -f ubite_app_1 > /dev/null 2>&1 || true
   local -a services=(db app caddy)
   [ -n "$vision" ] && services+=(vision)
-  # db is already running: podman-compose 1.0 reports its name as taken, which is harmless.
+  # db is already running: podman-compose reports its name as taken, which is harmless. The counter
+  # sits in the "camera" profile, and podman-compose 1.5 (Ubuntu 26.04, on the VM since 27 Nov 2026)
+  # leaves out a service whose profile is off even when it is named: the profile is always on here,
+  # and the services named decide what starts.
   UBITE_IMAGE="$1" UBITE_VISION_IMAGE="${vision:-localhost/ubite_vision:latest}" \
-    compose up -d --no-build "${services[@]}" > "$STATE_DIR/compose.log" 2>&1 || true
+    compose --profile camera up -d --no-build "${services[@]}" > "$STATE_DIR/compose.log" 2>&1 || true
 }
 
 healthy() { # <expected version, or "" for any> <with vision: 1 or "">
