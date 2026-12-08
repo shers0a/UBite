@@ -7,6 +7,8 @@ import type { Ctx } from '../context';
 import { claimRun } from './config-store';
 
 const APP = '/';
+/** Menu and favourite pushes go out from 09:00 (docs/18: "once each morning"). */
+export const MENU_PUSH_MINUTE = 9 * 60;
 
 export async function notifyMenuPublished(ctx: Ctx, date: string, dishIds: string[]): Promise<number> {
   const { db, push } = ctx;

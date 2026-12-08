@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { appFor, lastCode, testContext, tinyJpeg, type TestCtx } from './helpers';
 import { runFusion } from '../src/services/crowding';
 import { csvCell } from '../src/services/dashboard';
+import { claimRun } from '../src/services/config-store';
+import { tick } from '../src/jobs';
 import { appImage, appVersion, loadConfig } from '../src/config';
 
 let ctx: TestCtx;
@@ -145,6 +147,30 @@ describe('menu (docs/03 F1)', () => {
     expect(r.body.outdated).toBe(false);
     expect(r.body.menu.items.map((i: any) => i.dish.nameRo)).toEqual(['Supă cremă de legume', 'Musaca de legume']);
     expect(r.body.menu.items[1].priceBani).toBe(1500);
+  });
+
+  it('a menu published the evening before is pushed at 09:00 on its day, once', async () => {
+    const pushed: string[] = [];
+    ctx.push = { enabled: true, publicKey: 'k', async sendToUsers(_db, ids, msg) { pushed.push(msg('ro').title); return ids.length; } };
+    const student = (await ctx.db.query<{ id: string }>("INSERT INTO users (email, role) VALUES ('ana.pop@s.unibuc.ro', 'student') RETURNING id")).rows[0].id;
+    await ctx.db.query('INSERT INTO notification_prefs (user_id) VALUES ($1)', [student]);
+    await ctx.db.query("INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth) VALUES ($1, 'https://fcm.googleapis.com/x', 'p', 'a')", [student]);
+    const papanasi = await dish('Papanași', 'dessert', 900);
+    await ctx.db.query('INSERT INTO favorites (user_id, dish_id) VALUES ($1, $2)', [student, papanasi]);
+    await ctx.db.query("INSERT INTO users (email, role) VALUES ('cantina@unibuc.ro', 'canteen_staff')");
+    const { agent } = await signIn('cantina@unibuc.ro');
+
+    ctx.setNow('2026-10-13T15:00:00Z'); // Tuesday 18:00: the canteen's email with Wednesday's menu
+    const r = await agent.post('/api/staff/menu').set(H).send({ date: '2026-10-14', items: [{ dishId: papanasi, priceBani: 900 }] }).expect(200);
+    expect(r.body.notified).toBe(0);
+    await claimRun(ctx.db, 'nightly:2026-10-14');
+    ctx.setNow('2026-10-14T05:30:00Z'); // 08:30
+    await tick(ctx);
+    expect(pushed).toEqual([]);
+    ctx.setNow('2026-10-14T06:01:00Z'); // 09:01
+    await tick(ctx);
+    await tick(ctx);
+    expect(pushed).toEqual(['Meniul de azi e publicat', 'Felul tău preferat e azi în meniu']);
   });
 
   it('DCCAS can publish the menu as well (D-31)', async () => {

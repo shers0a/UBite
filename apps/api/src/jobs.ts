@@ -7,6 +7,7 @@ import { rebuildBaseline, recalibrateThresholds, refitCalibration, runFusion } f
 import { rollUpAnalytics } from './services/analytics';
 import { loadSchedule, withinHours } from './services/schedule';
 import { alert } from './services/alerts';
+import { MENU_PUSH_MINUTE, notifyMenuPublished } from './services/notifications';
 
 export async function nightly(ctx: Ctx) {
   const today = localDate(ctx.now());
@@ -41,6 +42,19 @@ export async function tick(ctx: Ctx) {
   if (hours && minute >= 600 && minute < 1020 && (await claimRun(ctx.db, `alert:menu:${today}`))) {
     const m = await ctx.db.query('SELECT 1 FROM daily_menus WHERE service_date = $1 AND published_at IS NOT NULL', [today]);
     if (!m.rowCount) await alert(ctx, 'Meniul de azi nu e publicat', `La 10:00 nu era publicat meniul pentru ${today}. Studenții văd meniul de ieri, marcat ca vechi.`);
+  }
+
+  // 09:00 on an operating day — the menu and favourite pushes for a menu published ahead
+  // (the canteen sends tomorrow's the evening before); a menu published later today sends itself.
+  if (hours && minute >= MENU_PUSH_MINUTE && minute < parseHHMM(hours.closesAt) && (await claimRun(ctx.db, `push:morning:${today}`))) {
+    const items = await ctx.db.query<{ dish_id: string }>(
+      `SELECT i.dish_id FROM daily_menus m JOIN daily_menu_items i ON i.daily_menu_id = m.id
+       WHERE m.service_date = $1 AND m.published_at IS NOT NULL`, [today],
+    );
+    if (items.rowCount) {
+      await notifyMenuPublished(ctx, today, items.rows.map((r) => r.dish_id))
+        .catch((e) => ctx.log.warn({ err: e.message }, 'morning menu notification failed'));
+    }
   }
 
   // Camera silent for more than 15 minutes during opening hours: one alert per silence.
