@@ -1,11 +1,11 @@
 /* Catalogue and daily menus (docs/05 "the dish is the atom"). Prices are snapshotted per day, so
    history never reads today's price for yesterday's lunch. */
 import type { Allergen, AllergenSource, Category, DietTag, Dish, DishAllergen, DishInput, MenuDay, MenuItem, StaffDish } from '@ubite/shared';
-import { CATEGORY_GROUPS, addDays, localDate } from '@ubite/shared';
+import { CATEGORY_GROUPS, addDays, localDate, localMinutes } from '@ubite/shared';
 import type { Ctx } from '../context';
 import { HttpError } from '../context';
 import type { Db, Queryable } from '../db/index';
-import { notifyMenuPublished } from './notifications';
+import { MENU_PUSH_MINUTE, notifyMenuPublished } from './notifications';
 
 const DISH_COLUMNS = `
   d.id, d.name_ro, d.name_en, d.category::text AS category, d.default_price_bani, d.weight_grams, d.calories,
@@ -172,7 +172,8 @@ export async function publishMenu(
     }
   });
   const menu = (await getMenu(ctx.db, date, { withPortions: true }))!;
-  const notified = date === today
+  // Earlier, or for another day, the 09:00 tick sends it (jobs.ts).
+  const notified = date === today && localMinutes(ctx.now()) >= MENU_PUSH_MINUTE
     ? await notifyMenuPublished(ctx, date, ids).catch((e) => { ctx.log.warn({ err: e.message }, 'menu notification failed'); return 0; })
     : 0;
   return { menu, notified };
