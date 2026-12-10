@@ -3,16 +3,18 @@
 # root every 5 minutes (deploy/install-cd.sh). The VM pulls: GitHub holds no key to this machine and
 # no inbound port is opened.
 #
-#  1. Asks ghcr.io which image `main` points to. CI moves `main` only after both images of a commit
-#     are built, published and signed. The same digest as the running app → nothing to do.
+#  1. Asks ghcr.io which image `main` points to. CI moves `main` only after the four images of a
+#     commit (app, counter, Caddy, PostgreSQL) are built, scanned, published and signed. The same
+#     digest as the running app → nothing to do. CI rebuilds main every Monday at 05:00 with fresh
+#     security fixes: a new digest for the same commit, deployed like any other.
 #  2. Holds while the canteen serves: never between 11:00 and 17:30 on a weekday (docs/12), never
 #     while /etc/ubite/cd-paused exists.
-#  3. Pulls the image by digest and checks its signature with cosign: the certificate must name
+#  3. Pulls the images by digest and checks their signatures with cosign: the certificate must name
 #     .github/workflows/ci.yml on refs/heads/main of shers0a/UBite, and the commit the image says it
 #     was built from. An image built anywhere else, or from another branch, never runs here.
 #  4. Checks out that commit (compose file, Caddyfile, this script), backs up the database, migrates,
-#     replaces caddy, app and the counter, and waits until /api/health names the commit, directly and
-#     through Caddy with the real certificate.
+#     replaces caddy, app and the counter (and PostgreSQL, when its image changed), and waits until
+#     /api/health names the commit, directly and through Caddy with the real certificate.
 #  5. If the new version does not come up, the previous images come back. The alert addresses
 #     (ALERT_EMAILS) hear about every deploy and every failure; a failed digest is not retried.
 #
@@ -41,6 +43,8 @@ COMPOSE_FILE=docker-compose.prod.yml
 GITHUB_REPO=shers0a/UBite
 IMAGE=ghcr.io/shers0a/ubite
 VISION_IMAGE=ghcr.io/shers0a/ubite-vision
+CADDY_IMAGE=ghcr.io/shers0a/ubite-caddy
+DB_IMAGE=ghcr.io/shers0a/ubite-db
 SIGNER="https://github.com/$GITHUB_REPO/.github/workflows/ci.yml@refs/heads/main"
 ISSUER=https://token.actions.githubusercontent.com
 STATE_DIR=/var/lib/ubite-cd
@@ -116,6 +120,25 @@ pull_verified() { # <image@digest>
   printf '%s\n' "$sha"
 }
 
+# The image of the same commit from another package (the counter, Caddy, PostgreSQL), pulled and
+# verified. Prints image@digest. Exit 2: network; exit 1: missing, unsigned or of another commit.
+pull_companion() { # <image> <commit>
+  local digest vsha rc
+  digest=$(registry_digest "${1#ghcr.io/}" "sha-$2") || { log "no $1:sha-$2 on ghcr.io" >&2; return 1; }
+  set +e; vsha=$(pull_verified "$1@$digest"); rc=$?; set -e
+  [ $rc -eq 0 ] || return $rc
+  [ "$vsha" = "$2" ] || { log "$1@$digest names $vsha, not $2" >&2; return 1; }
+  printf '%s\n' "$1@$digest"
+}
+
+# Two images with the same layers differ only in their labels (a commit that did not change them).
+same_layers() { # <image> <image>
+  local a b
+  a=$(podman image inspect "$1" --format '{{json .RootFS.Layers}}' 2>/dev/null) || return 1
+  b=$(podman image inspect "$2" --format '{{json .RootFS.Layers}}' 2>/dev/null) || return 1
+  [ -n "$a" ] && [ "$a" = "$b" ]
+}
+
 alert() { # <subject> <body>
   local url from to addr a
   local -a rcpts=() list=()
@@ -138,12 +161,21 @@ in_hold() {
 
 # Replace caddy, the counter and the app with these images. caddy and the counter depend on the app,
 # so they go first; a counter that exists is always recreated (with its own image when none is given).
-swap() { # <app image> <vision image or "">
-  local vision=${2:-}
+# Caddy keeps its image when none is given. PostgreSQL is recreated only when its image is another
+# one: stopped cleanly after the app, on the same data volume (the backup is taken before the swap).
+swap() { # <app image> <vision image or ""> <caddy image or ""> <db image or "">
+  local vision=${2:-} caddy=${3:-} db=${4:-}
   [ -z "$vision" ] && exists ubite_vision_1 && vision=$(container_ref ubite_vision_1)
+  [ -z "$caddy" ] && caddy=$(container_ref ubite_caddy_1)
+  [ -z "$db" ] && db=$(container_ref ubite_db_1)
   podman rm -f ubite_caddy_1 > /dev/null 2>&1 || true
   podman rm -f ubite_vision_1 > /dev/null 2>&1 || true
   podman rm -f ubite_app_1 > /dev/null 2>&1 || true
+  if [ -n "$db" ] && exists ubite_db_1 && [ "$(container_ref ubite_db_1)" != "$db" ]; then
+    log "PostgreSQL: $(container_ref ubite_db_1) → $db"
+    podman stop -t 60 ubite_db_1 > /dev/null 2>&1 || true
+    podman rm -f ubite_db_1 > /dev/null 2>&1 || true
+  fi
   local -a services=(db app caddy)
   [ -n "$vision" ] && services+=(vision)
   # db is already running: podman-compose reports its name as taken, which is harmless. The counter
@@ -153,6 +185,7 @@ swap() { # <app image> <vision image or "">
   # on to conmon, which would hold this script's lock for as long as they run, and every later run
   # would stop at "another run is in progress" (1 Dec 2026).
   UBITE_IMAGE="$1" UBITE_VISION_IMAGE="${vision:-localhost/ubite_vision:latest}" \
+  UBITE_CADDY_IMAGE="${caddy:-localhost/ubite_caddy:latest}" UBITE_DB_IMAGE="${db:-localhost/ubite_db:latest}" \
     compose --profile camera up -d --no-build "${services[@]}" > "$STATE_DIR/compose.log" 2>&1 9>&- || true
 }
 
@@ -185,15 +218,15 @@ healthy() { # <expected version, or "" for any> <with vision: 1 or "">
   fi
 }
 
-save_state() { # <file> <app ref> <vision ref> <commit>
-  printf 'APP_REF=%q\nVISION_REF=%q\nSHA=%q\n' "$2" "$3" "$4" > "$STATE_DIR/$1"
+save_state() { # <file> <app ref> <vision ref> <commit> <caddy ref> <db ref>
+  printf 'APP_REF=%q\nVISION_REF=%q\nSHA=%q\nCADDY_REF=%q\nDB_REF=%q\n' "$2" "$3" "$4" "${5:-}" "${6:-}" > "$STATE_DIR/$1"
 }
 
 # Keep the images of the running version and of the one before it.
 prune() {
   local repo d keep
   keep="$(cat "$STATE_DIR/current" "$STATE_DIR/previous" 2>/dev/null || true)"
-  for repo in "$IMAGE" "$VISION_IMAGE"; do
+  for repo in "$IMAGE" "$VISION_IMAGE" "$CADDY_IMAGE" "$DB_IMAGE"; do
     podman images --noheading --digests --filter "reference=$repo" --format '{{.Digest}}' 2>/dev/null | sort -u | while read -r d; do
       case "$keep" in *"$d"*) ;; *) podman rmi "$repo@$d" > /dev/null 2>&1 || true ;; esac
     done
@@ -216,19 +249,27 @@ Jurnal: journalctl -u ubite-cd -n 100"
 }
 
 deploy() { # <digest of main>
-  local digest=$1 ref="$IMAGE@$1" sha rc vref="" vsha prev_app prev_vision prev_head cur_sha domain
+  local digest=$1 ref="$IMAGE@$1" sha rc vref="" cref dref prev_app prev_vision prev_caddy prev_db prev_head cur_sha domain
   log "main is $ref: deploying"
   set +e; sha=$(pull_verified "$ref"); rc=$?; set -e
   [ $rc -eq 2 ] && die "could not pull $ref (network?); trying again on the next run"
   [ $rc -eq 0 ] || fail_release "$digest" "the image is not signed by ci.yml on main of $GITHUB_REPO"
 
   if vision_managed; then
-    local vdigest
-    vdigest=$(registry_digest "${VISION_IMAGE#ghcr.io/}" "sha-$sha") || fail_release "$digest" "no counter image for $sha on ghcr.io"
-    vref="$VISION_IMAGE@$vdigest"
-    set +e; vsha=$(pull_verified "$vref"); rc=$?; set -e
-    [ $rc -eq 2 ] && die "could not pull $vref (network?); trying again on the next run"
-    [ $rc -eq 0 ] && [ "$vsha" = "$sha" ] || fail_release "$digest" "the counter image for $sha is not signed by ci.yml on main"
+    set +e; vref=$(pull_companion "$VISION_IMAGE" "$sha"); rc=$?; set -e
+    [ $rc -eq 2 ] && die "could not pull the counter image for $sha (network?); trying again on the next run"
+    [ $rc -eq 0 ] || fail_release "$digest" "no counter image for $sha signed by ci.yml on main"
+  fi
+  set +e; cref=$(pull_companion "$CADDY_IMAGE" "$sha"); rc=$?; set -e
+  [ $rc -eq 2 ] && die "could not pull the Caddy image for $sha (network?); trying again on the next run"
+  [ $rc -eq 0 ] || fail_release "$digest" "no Caddy image for $sha signed by ci.yml on main"
+  set +e; dref=$(pull_companion "$DB_IMAGE" "$sha"); rc=$?; set -e
+  [ $rc -eq 2 ] && die "could not pull the PostgreSQL image for $sha (network?); trying again on the next run"
+  [ $rc -eq 0 ] || fail_release "$digest" "no PostgreSQL image for $sha signed by ci.yml on main"
+  # A commit that did not change PostgreSQL's image rebuilds it from cache with a new label only: the
+  # database keeps running. A new image (the Monday rebuild, a new 17.x) restarts it.
+  if exists ubite_db_1 && same_layers "$dref" "$(podman container inspect ubite_db_1 --format '{{.Image}}')"; then
+    dref=$(container_ref ubite_db_1)
   fi
 
   # The checkout follows the image: compose file, Caddyfile and scripts of the same commit.
@@ -244,6 +285,7 @@ deploy() { # <digest of main>
   prev_head=$(git -C "$REPO_DIR" rev-parse HEAD)
   prev_app=$(container_ref ubite_app_1); prev_vision=""
   [ -n "$vref" ] && prev_vision=$(container_ref ubite_vision_1)
+  prev_caddy=$(container_ref ubite_caddy_1); prev_db=$(container_ref ubite_db_1)
 
   git -C "$REPO_DIR" -c advice.detachedHead=false checkout -q --detach "$sha"
   if ! "$REPO_DIR/deploy/backup.sh" > "$STATE_DIR/backup.log" 2>&1; then
@@ -257,11 +299,11 @@ deploy() { # <digest of main>
     fail_release "$digest" "the migration failed: $(tail -n 3 "$STATE_DIR/migrate.log" | tr '\n' ' ')"
   fi
 
-  swap "$ref" "$vref"
+  swap "$ref" "$vref" "$cref" "$dref"
   if ! healthy "$sha" "${vref:+1}"; then
     log "rolling back to $prev_app"
     git -C "$REPO_DIR" checkout -q --detach "$prev_head"
-    swap "$prev_app" "$prev_vision"
+    swap "$prev_app" "$prev_vision" "$prev_caddy" "$prev_db"
     if healthy "" "${prev_vision:+1}"; then
       fail_release "$digest" "$sha did not come up; the previous version runs again (a migration, if any, stays applied)"
     fi
@@ -269,8 +311,8 @@ deploy() { # <digest of main>
   fi
 
   [ -f "$STATE_DIR/current" ] && cp "$STATE_DIR/current" "$STATE_DIR/previous"
-  [ -f "$STATE_DIR/previous" ] || save_state previous "$prev_app" "$prev_vision" "$prev_head"
-  save_state current "$ref" "$vref" "$sha"
+  [ -f "$STATE_DIR/previous" ] || save_state previous "$prev_app" "$prev_vision" "$prev_head" "$prev_caddy" "$prev_db"
+  save_state current "$ref" "$vref" "$sha" "$cref" "$dref"
   rm -f "$STATE_DIR/failed" "$STATE_DIR/held"
   record "deployed $sha $ref${vref:+ $vref}"
   prune
@@ -281,22 +323,25 @@ https://github.com/$GITHUB_REPO/commit/$sha
 
 Imaginea: $ref${vref:+
 Numărătorul: $vref}
+Caddy: $cref
+PostgreSQL: $dref
 Semnată de ci.yml pe main; verificarea e în docs/24."
 }
 
 rollback() {
   [ -f "$STATE_DIR/previous" ] || die "no previous version is recorded"
-  local APP_REF VISION_REF SHA
+  local APP_REF VISION_REF SHA CADDY_REF="" DB_REF=""
   # shellcheck source=/dev/null
   . "$STATE_DIR/previous"
   touch "$PAUSE_FILE"
   log "rolling back to $SHA ($APP_REF); deploys are paused until --resume"
   git -C "$REPO_DIR" -c advice.detachedHead=false checkout -q --detach "$SHA"
   [ -n "$VISION_REF" ] && ! exists ubite_vision_1 && VISION_REF=""
-  swap "$APP_REF" "$VISION_REF"
+  # A state saved before Caddy and PostgreSQL were ours names neither: swap() keeps what runs.
+  swap "$APP_REF" "$VISION_REF" "$CADDY_REF" "$DB_REF"
   healthy "" "${VISION_REF:+1}" || die "the previous version does not come up either"
   [ -f "$STATE_DIR/current" ] && mv "$STATE_DIR/current" "$STATE_DIR/rolled-back"
-  save_state current "$APP_REF" "$VISION_REF" "$SHA"
+  save_state current "$APP_REF" "$VISION_REF" "$SHA" "$(container_ref ubite_caddy_1)" "$(container_ref ubite_db_1)"
   record "rolled back to $SHA $APP_REF"
   log "running $(app_version); sudo $REPO_DIR/deploy/cd.sh --resume deploys main again"
 }
@@ -306,6 +351,8 @@ status() {
   main=$(registry_digest "${IMAGE#ghcr.io/}" main || echo "unreachable")
   log "running:  $(container_ref ubite_app_1) (version $(app_version))"
   exists ubite_vision_1 && log "counter:  $(container_ref ubite_vision_1)"
+  log "caddy:    $(container_ref ubite_caddy_1)"
+  log "db:       $(container_ref ubite_db_1)"
   log "main:     $IMAGE@$main"
   [ -f "$PAUSE_FILE" ] && log "paused:   $PAUSE_FILE exists (--resume)"
   in_hold && log "hold:     lunch, 11:00–17:30 on weekdays (--now overrides)"

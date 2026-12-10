@@ -4,6 +4,11 @@
 #   docker build -t ubite-vision .
 #   docker run --rm --cpus=2 -v "$PWD/models:/app/models:ro" ubite-vision speed --imgsz 640 480 320
 FROM docker.io/library/python:3.12-slim
+# Debian's security fixes reach us before the base image is rebuilt (CI rebuilds without cache every
+# Monday, docs/24).
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get -y upgrade \
+ && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 # Match the CPUs the VM or container actually gets (see counter.py).
 ENV VISION_THREADS=2
