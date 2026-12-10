@@ -1,0 +1,3 @@
+# Trivy findings accepted on purpose (CI's image scan, .github/workflows/ci.yml). Only a HIGH or
+# CRITICAL finding that has a fix blocks a release; one listed here does not. One ID per line, with
+# the image, the reason and the date above it, and remove it as soon as a rebuild fixes it.

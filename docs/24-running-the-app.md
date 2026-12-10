@@ -147,10 +147,21 @@ recreate caddy and app (`podman rm -f ubite_caddy_1 ubite_vision_1 ubite_app_1`,
 
 ### Continuous deployment
 
-Every push to `main` that passes CI publishes two images to ghcr.io, `ghcr.io/shers0a/ubite` and
-`ghcr.io/shers0a/ubite-vision`, tagged `sha-<commit>`. Each is signed with cosign keyless, so the
-certificate names `.github/workflows/ci.yml@refs/heads/main` and the commit, and each gets a build
-provenance attestation. Then `main` moves to them. The VM pulls on its own: no inbound port is opened,
+Every push to `main` that passes CI publishes four images to ghcr.io, tagged `sha-<commit>`:
+`ghcr.io/shers0a/ubite` (the app), `ubite-vision` (the counter), `ubite-caddy` and `ubite-db`. The last
+two are the official Caddy and PostgreSQL 17 images with Alpine's security fixes applied
+(`deploy/caddy`, `deploy/db`); Caddy's binary is rebuilt from the same release with the newest Go, and
+PostgreSQL drops root with su-exec instead of gosu. Each image is scanned with Trivy before it is signed:
+a HIGH or CRITICAL finding that has a fix fails the run, so it is never deployed (findings with no fix
+yet are listed in the run's summary; one accepted on purpose goes in `.trivyignore`, with the reason).
+Each is signed with cosign keyless, so the certificate names `.github/workflows/ci.yml@refs/heads/main`
+and the commit, and each gets a build provenance attestation. Then `main` moves to them.
+
+**Security patches without a commit.** Every Monday at 05:00 (Bucharest, winter time) CI rebuilds
+`main` without cache, from fresh base images with `apt-get upgrade` / `apk upgrade`, and the VM deploys
+it like any release: same commit, new digests. For an urgent CVE, run the CI workflow on `main` by hand
+(Actions → CI → Run workflow), then `cd.sh --now` if it is lunch. The app image carries no npm, npx,
+corepack or yarn: nothing runs them, and their bundled dependencies were all of Trivy's Node findings. The VM pulls on its own: no inbound port is opened,
 and GitHub holds no key to it. `deploy/cd.sh` runs every 5 minutes, from the `ubite-cd` systemd timer:
 
 1. When `ghcr.io/shers0a/ubite:main` points to the digest that already runs, it does nothing.
@@ -161,7 +172,8 @@ and GitHub holds no key to it. `deploy/cd.sh` runs every 5 minutes, from the `ub
 4. It checks out that commit in `/opt/ubite` (compose file, Caddyfile, scripts). It takes a backup
    with `deploy/backup.sh` and runs `migrate` with the new image. It then replaces caddy, the counter
    and the app, and waits until `/api/health` names the commit, both directly and through Caddy with
-   the real certificate.
+   the real certificate. PostgreSQL is stopped cleanly and recreated on the same volume only when its
+   image has new layers (the Monday rebuild, a new 17.x); a commit that leaves it alone keeps it running.
 5. If they do not come up, the previous images return. Every deploy and every failure is emailed to
    `ALERT_EMAILS`, and a failed digest is not tried again.
 

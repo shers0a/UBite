@@ -8,9 +8,14 @@ updates:
   - package-ecosystem: pip
     directory: /services/vision
     schedule: { interval: monthly }
+  # The base images. Their patches arrive with CI's Monday rebuild; this proposes new tags.
   - package-ecosystem: docker
-    directory: /
+    directories: [/, /services/vision, /deploy/caddy, /deploy/db]
     schedule: { interval: monthly }
+    ignore:
+      # The data volume is PostgreSQL 17: a new major needs pg_upgrade, not a new tag.
+      - dependency-name: postgres
+        update-types: [version-update:semver-major]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: monthly }

@@ -34,6 +34,13 @@ ADD https://cdn.jsdelivr.net/npm/@tesseract.js-data/ron@1.0.0/4.0.0_best_int/ron
 RUN gunzip /tessdata/ron.traineddata.gz && chmod 644 /tessdata/ron.traineddata
 
 FROM docker.io/library/node:22-bookworm-slim
+# Debian's security fixes reach us before the base image is rebuilt (CI rebuilds without cache every
+# Monday, docs/24). npm, npx, corepack and yarn go: nothing runs them, and their own dependencies were
+# every Node finding Trivy reported in the image (10 Dec 2026).
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get -y upgrade \
+ && rm -rf /var/lib/apt/lists/* /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /opt/yarn-* \
+ && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg
 ENV NODE_ENV=production     PORT=8080     WEB_DIST=/app/web     MIGRATIONS_DIR=/app/apps/api/migrations     OCR_LANG_PATH=/app/tessdata     OCR_CACHE_PATH=/tmp/tesseract
 # The workspace layout is kept: a package another dependency pins to an older major version is
 # installed under apps/api/node_modules, and Node resolves it from there.

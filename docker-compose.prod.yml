@@ -3,8 +3,11 @@
 # Image names are fully qualified and restart is `always` so the file runs unchanged under Podman,
 # which has no default registry and restarts only `always` containers at boot (docs/24).
 #
-# On the UB VM, deploy/cd.sh runs the images CI signed on main: it sets UBITE_IMAGE and
-# UBITE_VISION_IMAGE to their digests and never builds. Elsewhere the defaults build locally.
+# On the UB VM, deploy/cd.sh runs the images CI signed on main: it sets UBITE_IMAGE,
+# UBITE_VISION_IMAGE, UBITE_CADDY_IMAGE and UBITE_DB_IMAGE to their digests and never builds.
+# Elsewhere the defaults build locally. Caddy and PostgreSQL are the official images with the
+# distribution's security fixes applied (deploy/caddy, deploy/db), so the VM runs nothing unpatched
+# that CI did not rebuild in the last week.
 #
 #   cp .env.example .env        # fill in DOMAIN, SESSION_SECRET, SMTP_URL, VAPID_*, …
 #   docker compose -f docker-compose.prod.yml up -d --build
@@ -13,7 +16,8 @@
 #   docker compose -f docker-compose.prod.yml --profile camera up -d vision
 services:
   caddy:
-    image: docker.io/library/caddy:2-alpine
+    image: ${UBITE_CADDY_IMAGE:-localhost/ubite_caddy:latest}
+    build: deploy/caddy
     restart: always
     ports: ["80:80", "443:443"]
     environment:
@@ -45,7 +49,9 @@ services:
       db: { condition: service_healthy }
 
   db:
-    image: docker.io/library/postgres:17-alpine
+    # PostgreSQL 17: the data volume is in its format (deploy/db/Dockerfile).
+    image: ${UBITE_DB_IMAGE:-localhost/ubite_db:latest}
+    build: deploy/db
     restart: always
     environment:
       POSTGRES_USER: ubite

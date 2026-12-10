@@ -1,15 +1,23 @@
 # CI and release (docs/12, docs/24).
 # Every pull request and every push to main: typecheck, lint, tests, build, assets, the production
-# dependencies' audit, and both images built. On main only, the images that passed are published to
-# ghcr.io, signed with cosign keyless (the certificate names this file, refs/heads/main and the commit)
-# and given a build provenance attestation. The UB VM pulls them on its own (deploy/cd.sh) and runs
-# nothing that this workflow did not sign on main; it deploys outside 11:00–17:30 on weekdays.
-# Actions are pinned by commit; Dependabot keeps the pins current.
+# dependencies' audit, and the four images built (app, counter, Caddy, PostgreSQL) and scanned with
+# Trivy: a HIGH or CRITICAL finding that has a fix fails the run. On main only, the images that passed
+# are published to ghcr.io, signed with cosign keyless (the certificate names this file,
+# refs/heads/main and the commit) and given a build provenance attestation. The UB VM pulls them on its
+# own (deploy/cd.sh) and runs nothing that this workflow did not sign on main; it deploys outside
+# 11:00–17:30 on weekdays.
+# Every Monday at 05:00 (Bucharest, winter time) main is rebuilt without cache, from fresh base images
+# with the distributions' security fixes applied, and deployed like any commit. "Run workflow" on main
+# does the same at once, for an urgent CVE.
+# Actions are pinned by commit, Trivy by digest; Dependabot keeps the pins current.
 name: CI
 on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -21,9 +29,14 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
-  # Signing and deploying depend on this one condition.
-  PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+  # Signing and deploying depend on this one condition: a push to main, the Monday rebuild, or
+  # "Run workflow" on main.
+  PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+  # A rebuild exists to pick up new base images and security fixes, so it uses no cached layer.
+  NO_CACHE: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
   COSIGN_VERSION: v3.1.4
+  # Pinned by digest: trivy-action's tags were hijacked in March 2026, so no action and no moving tag.
+  TRIVY: docker.io/aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
 
 jobs:
   app:
@@ -63,6 +76,10 @@ jobs:
             context: .
           - name: ubite-vision
             context: services/vision
+          - name: ubite-caddy
+            context: deploy/caddy
+          - name: ubite-db
+            context: deploy/db
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,6 +96,10 @@ jobs:
         with:
           context: ${{ matrix.context }}
           push: ${{ env.PUBLISH == 'true' }}
+          # Also into the runner's Docker, for Trivy.
+          load: true
+          pull: true
+          no-cache: ${{ env.NO_CACHE == 'true' }}
           # One plain image manifest (Podman 4.9 on the VM); provenance comes from the attestation below.
           provenance: false
           sbom: false
@@ -91,6 +112,31 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+      # Before anything is signed: an image with a HIGH or CRITICAL finding that a newer package fixes
+      # is never released. Findings with no fix yet are listed, not blocking (no rebuild removes them).
+      # A finding accepted on purpose goes in .trivyignore, with the reason.
+      - name: Trivy finds no fixable HIGH or CRITICAL vulnerability
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.name }}:sha-${{ github.sha }}
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/.trivyignore:/trivyignore:ro" \
+            "$TRIVY" image --quiet --image-src docker --scanners vuln --severity HIGH,CRITICAL \
+            --ignorefile /trivyignore --format json "$IMAGE" > trivy.json
+          jq -r '[.Results[]? | .Target as $t | .Vulnerabilities[]? | select(.FixedVersion != null and .FixedVersion != "")
+                  | "| \(.Severity) | \(.VulnerabilityID) | \(.PkgName) \(.InstalledVersion) | \(.FixedVersion) | \($t) |"] | unique | .[]' trivy.json > fixable.md
+          unfixed=$(jq '[.Results[]?.Vulnerabilities[]? | select(.FixedVersion == null or .FixedVersion == "")] | length' trivy.json)
+          {
+            echo "### Trivy: ${{ matrix.name }}"
+            echo "$(wc -l < fixable.md) HIGH/CRITICAL with a fix, $unfixed with no fix released yet."
+            if [ -s fixable.md ]; then
+              echo; echo "| Severity | ID | Installed | Fixed in | Where |"; echo "|---|---|---|---|---|"; cat fixable.md
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -s fixable.md ]; then
+            echo "::error::${{ matrix.name }} has $(wc -l < fixable.md) HIGH/CRITICAL vulnerabilities with a fix available (see the summary)"
+            cat fixable.md
+            exit 1
+          fi
       - if: env.PUBLISH == 'true'
         uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
         with:
@@ -118,12 +164,12 @@ jobs:
             echo "Signed by \`.github/workflows/ci.yml@refs/heads/main\` for commit \`${{ github.sha }}\`."
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Both images of this commit are published and signed: point `main` at them. The VM watches
-  # ubite:main, so it never sees a commit whose counter image is missing. A carbon copy of the
-  # manifest keeps the digest, and with it the signature.
+  # All four images of this commit are published, scanned and signed: point `main` at them, the app
+  # last. The VM watches ubite:main, so it never sees a commit whose counter, Caddy or PostgreSQL
+  # image is missing. A carbon copy of the manifest keeps the digest, and with it the signature.
   release:
     needs: images
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -141,7 +187,7 @@ jobs:
           BASE: ${{ env.REGISTRY }}/${{ github.repository_owner }}
           SHA: ${{ github.sha }}
         run: |
-          for name in ubite ubite-vision; do
+          for name in ubite-vision ubite-caddy ubite-db ubite; do
             docker buildx imagetools create --prefer-index=false --tag "$BASE/$name:main" "$BASE/$name:sha-$SHA"
             a=$(docker buildx imagetools inspect --raw "$BASE/$name:sha-$SHA" | sha256sum | cut -d' ' -f1)
             b=$(docker buildx imagetools inspect --raw "$BASE/$name:main" | sha256sum | cut -d' ' -f1)
